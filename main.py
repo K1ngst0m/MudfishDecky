@@ -8,6 +8,15 @@ import re
 import decky
 
 class Plugin:
+    def __init__(self):
+        # Serialize enable/disable operations
+        try:
+            self._op_lock = asyncio.Lock()
+        except Exception:
+            self._op_lock = None
+        self.loop = None
+        self._mudfish_opt_dir = None
+        self._pid_file = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish", "run", "mudrun.pid")
     def _pick_private_ipv4(self, addrs: list[str]) -> str:
         for pref in (r"^192\.168\.", r"^10\.", r"^172\.(1[6-9]|2[0-9]|3[0-1])\."):
             for a in addrs:
@@ -285,13 +294,20 @@ class Plugin:
                 "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
             }
             decky.logger.info(f"launch: env HOME={env['HOME']} PATH={env['PATH']}")
-            await asyncio.create_subprocess_exec(
+            # Start in a new session so we can kill the whole group on disable
+            import os as _os
+            proc = await asyncio.create_subprocess_exec(
                 bin_path, "-a", "0.0.0.0",
                 cwd=opt_dir,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,
+                preexec_fn=_os.setsid,
             )
+            try:
+                self._write_pid(proc.pid)
+            except Exception:
+                pass
         except Exception as e:
             decky.logger.error(f"launch failed: {e}")
             return "Launch failed"
@@ -299,6 +315,160 @@ class Plugin:
 
         # Determine LAN IP address using the same logic exposed to frontend
         return await self.get_lan_ip()
+
+    # --- New: Enable/Disable management ---
+    def _pid_is_running(self, pid: int) -> bool:
+        try:
+            if pid <= 1:
+                return False
+            os.kill(pid, 0)
+            return True
+        except Exception:
+            return False
+
+    def _read_pid(self) -> int | None:
+        try:
+            with open(self._pid_file, "r", encoding="utf-8") as f:
+                s = f.read().strip()
+            pid = int(s)
+            return pid if self._pid_is_running(pid) else None
+        except Exception:
+            return None
+
+    def _write_pid(self, pid: int) -> None:
+        try:
+            os.makedirs(os.path.dirname(self._pid_file), exist_ok=True)
+            with open(self._pid_file, "w", encoding="utf-8") as f:
+                f.write(str(pid))
+        except Exception:
+            pass
+
+    def _clear_pid(self) -> None:
+        try:
+            if os.path.exists(self._pid_file):
+                os.remove(self._pid_file)
+        except Exception:
+            pass
+
+    async def mudfish_enabled(self) -> bool:
+        pid = self._read_pid()
+        if pid:
+            return True
+        # Fallback: pgrep mudrun-headless
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "sh", "-c", "pgrep -f '/opt/mudfish/.*/bin/' >/dev/null 2>&1" ,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await proc.communicate()
+            return proc.returncode == 0
+        except Exception:
+            return False
+
+    async def set_mudfish_enabled(self, enable: bool) -> str:
+        lock = self._op_lock or asyncio.Lock()
+        async with lock:
+            try:
+                if enable:
+                    return await self._enable_mudfish()
+                else:
+                    return await self._disable_mudfish()
+            finally:
+                pass
+
+    async def _enable_mudfish(self) -> str:
+        if os.geteuid() != 0:
+            return "Enable requires root"
+        if await self.mudfish_enabled():
+            return "Mudfish already running"
+
+        # Reuse launch sequence to ensure bind mount and start
+        ip_or_err = await self.launch_mudfish()
+        # Wait briefly for process to appear
+        for _ in range(15):
+            if await self.mudfish_enabled():
+                break
+            await asyncio.sleep(0.2)
+        if not await self.mudfish_enabled():
+            return f"Enable failed: {ip_or_err}"
+        # launch_mudfish returns IP string even on success. We need to capture the PID though.
+        # Try to discover the mudrun-headless PID.
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "sh", "-c", "pgrep -f '^.*mudrun-headless( |$)' | head -n1",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await proc.communicate()
+            if proc.returncode == 0:
+                pid_s = (out.decode().strip().splitlines() or [""])[0]
+                try:
+                    pid = int(pid_s)
+                    if self._pid_is_running(pid):
+                        self._write_pid(pid)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        return f"Mudfish enabled (IP: {ip_or_err})"
+
+    async def _disable_mudfish(self) -> str:
+        if os.geteuid() != 0:
+            return "Disable requires root"
+        import signal
+        pid = self._read_pid()
+        # 1) Try to kill the whole process group for the recorded PID
+        if pid:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except Exception:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except Exception:
+                    pass
+        # 2) Also target any process launched from our opt dir path
+        bin_dir = None
+        try:
+            bin_dir = os.path.join(self._mudfish_opt_dir or "/opt/mudfish", "bin")
+        except Exception:
+            bin_dir = None
+        try:
+            pattern = f"/opt/mudfish/.*/bin/"
+            if self._mudfish_opt_dir:
+                pattern = f"{re.escape(self._mudfish_opt_dir)}/bin/"
+            await asyncio.create_subprocess_exec(
+                "sh", "-c", f"pkill -TERM -f '{pattern}' >/dev/null 2>&1 || true"
+            )
+        except Exception:
+            pass
+
+        # Wait up to ~5 seconds for processes to exit
+        for _ in range(25):
+            if not await self.mudfish_enabled():
+                break
+            await asyncio.sleep(0.2)
+
+        # 3) Force kill if anything remains
+        if await self.mudfish_enabled():
+            try:
+                if pid:
+                    os.killpg(pid, signal.SIGKILL)
+            except Exception:
+                pass
+            try:
+                pattern = f"/opt/mudfish/.*/bin/"
+                if self._mudfish_opt_dir:
+                    pattern = f"{re.escape(self._mudfish_opt_dir)}/bin/"
+                await asyncio.create_subprocess_exec(
+                    "sh", "-c", f"pkill -KILL -f '{pattern}' >/dev/null 2>&1 || true"
+                )
+            except Exception:
+                pass
+
+        self._clear_pid()
+        return "Mudfish disabled"
 
     async def mudfish_status(self) -> str:
         install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")

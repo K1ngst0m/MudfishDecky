@@ -1,4 +1,4 @@
-import { ButtonItem, PanelSection, PanelSectionRow, Navigation, staticClasses } from "@decky/ui";
+import { ButtonItem, PanelSection, PanelSectionRow, Navigation, staticClasses, ToggleField } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaShip } from "react-icons/fa";
@@ -6,13 +6,16 @@ import { FaShip } from "react-icons/fa";
 // import logo from "../assets/logo.png";
 
 const installMudfish = callable<[], string>("install_mudfish");
-const launchMudfish = callable<[], string>("launch_mudfish");
 const mudfishStatus = callable<[], string>("mudfish_status");
 const getLanIp = callable<[], string>("get_lan_ip");
+const mudfishEnabled = callable<[], boolean>("mudfish_enabled");
+const setMudfishEnabled = callable<[boolean], string>("set_mudfish_enabled");
 
 function Content() {
   const [status, setStatus] = useState<string>("...");
   const [ip, setIp] = useState<string>("...");
+  const [enabled, setEnabled] = useState<boolean>(false);
+  const [busy, setBusy] = useState<boolean>(false);
 
   const refreshStatus = async () => {
     try {
@@ -33,8 +36,16 @@ function Content() {
   };
 
   useEffect(() => {
-    refreshStatus();
-    refreshIp();
+    (async () => {
+      refreshStatus();
+      refreshIp();
+      try {
+        const e = await mudfishEnabled();
+        setEnabled(!!e);
+      } catch {
+        setEnabled(false);
+      }
+    })();
   }, []);
 
   return (
@@ -59,16 +70,27 @@ function Content() {
         </ButtonItem>
       </PanelSectionRow>
       <PanelSectionRow>
-        <ButtonItem layout="below" onClick={async () => {
-          try {
-            const ip = await launchMudfish();
-            toaster.toast({ title: "Mudfish launched", body: `IP: ${ip}` });
-          } catch (e) {
-            toaster.toast({ title: "Mudfish", body: `Launch failed: ${e}` });
-          }
-        }}>
-          Launch Mudfish
-        </ButtonItem>
+        <ToggleField
+          label="Enable Mudfish"
+          checked={enabled}
+          disabled={busy}
+          onChange={async (val: boolean) => {
+            if (busy) return;
+            setBusy(true);
+            try {
+              const msg = await setMudfishEnabled(val);
+              // Confirm actual state from backend
+              const actual = await mudfishEnabled();
+              setEnabled(!!actual);
+              toaster.toast({ title: "Mudfish", body: msg });
+            } catch (e) {
+              toaster.toast({ title: "Mudfish", body: `Operation failed: ${e}` });
+            } finally {
+              setBusy(false);
+              await refreshIp();
+            }
+          }}
+        />
       </PanelSectionRow>
 
       {/* <PanelSectionRow>
