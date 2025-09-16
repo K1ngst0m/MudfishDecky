@@ -17,6 +17,12 @@ class Plugin:
         self.loop = None
         self._mudfish_opt_dir = None
         self._pid_file = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish", "run", "mudrun.pid")
+        # Known log files under /opt/mudfish/<ver>/var
+        self._log_map = {
+            "mudfish": "mudfish_stdout.txt",
+            "mudflow": "mudflow_stdout.txt",
+            "mudrun": "mudrun_stdout.txt",
+        }
     def _pick_private_ipv4(self, addrs: list[str]) -> str:
         for pref in (r"^192\.168\.", r"^10\.", r"^172\.(1[6-9]|2[0-9]|3[0-1])\."):
             for a in addrs:
@@ -493,6 +499,93 @@ class Plugin:
             except Exception:
                 pass
         return "Mudfish uninstalled"
+
+    # --- Logs: list + read helpers ---
+    def _resolve_opt_dir(self) -> str | None:
+        try:
+            if self._mudfish_opt_dir and os.path.isdir(self._mudfish_opt_dir):
+                return self._mudfish_opt_dir
+        except Exception:
+            pass
+        try:
+            install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
+            current_link = os.path.join(install_base, "current")
+            if os.path.exists(current_link):
+                version_path = os.path.realpath(current_link)
+                version = os.path.basename(version_path)
+                if version:
+                    return os.path.join("/opt", "mudfish", version)
+        except Exception:
+            pass
+        # Fallback: look for a version folder and pick highest
+        try:
+            versions_dir = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish", "versions")
+            if os.path.isdir(versions_dir):
+                versions = sorted([d for d in os.listdir(versions_dir) if os.path.isdir(os.path.join(versions_dir, d))])
+                if versions:
+                    return os.path.join("/opt", "mudfish", versions[-1])
+        except Exception:
+            pass
+        return None
+
+    async def mudfish_log_list(self):
+        opt_dir = self._resolve_opt_dir()
+        items = []
+        for log_id, fname in self._log_map.items():
+            path = os.path.join(opt_dir, "var", fname) if opt_dir else None
+            exists = os.path.isfile(path) if path else False
+            size = 0
+            try:
+                if exists:
+                    size = os.path.getsize(path)
+            except Exception:
+                size = 0
+            items.append({
+                "id": log_id,
+                "label": {
+                    "mudfish": "Mudfish Log",
+                    "mudflow": "Mudflow Log",
+                    "mudrun": "Mudrun Log",
+                }.get(log_id, log_id),
+                "path": path or "",
+                "exists": exists,
+                "size": size,
+            })
+        return items
+
+    async def mudfish_read_log(self, log_id: str, max_kb: int = 256):
+        # Only allow known ids
+        if log_id not in self._log_map:
+            return {"id": log_id, "path": "", "exists": False, "size": 0, "truncated": False, "content": ""}
+        opt_dir = self._resolve_opt_dir()
+        path = os.path.join(opt_dir, "var", self._log_map[log_id]) if opt_dir else None
+        if not path or not os.path.isfile(path):
+            return {"id": log_id, "path": path or "", "exists": False, "size": 0, "truncated": False, "content": ""}
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            size = 0
+        # Tail last max_kb
+        max_bytes = max(1, int(max_kb) if isinstance(max_kb, int) else 256) * 1024
+        start = 0
+        truncated = False
+        if size > max_bytes:
+            start = size - max_bytes
+            truncated = True
+        data = b""
+        try:
+            with open(path, "rb") as f:
+                if start:
+                    f.seek(start)
+                data = f.read()
+        except Exception as e:
+            decky.logger.error(f"read_log failed {log_id}: {e}")
+            return {"id": log_id, "path": path, "exists": True, "size": size, "truncated": False, "content": ""}
+        try:
+            text = data.decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+        return {"id": log_id, "path": path, "exists": True, "size": size, "truncated": truncated, "content": text}
 
     # Migrations that should be performed before entering `_main()`.
     async def _migration(self):

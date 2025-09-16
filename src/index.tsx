@@ -10,12 +10,19 @@ const mudfishStatus = callable<[], string>("mudfish_status");
 const getLanIp = callable<[], string>("get_lan_ip");
 const mudfishEnabled = callable<[], boolean>("mudfish_enabled");
 const setMudfishEnabled = callable<[boolean], string>("set_mudfish_enabled");
+const mudfishLogList = callable<[], any>("mudfish_log_list");
+const mudfishReadLog = callable<[string], any>("mudfish_read_log");
 
 function Content() {
   const [status, setStatus] = useState<string>("...");
   const [ip, setIp] = useState<string>("...");
   const [enabled, setEnabled] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const [view, setView] = useState<"home" | "logs" | "logview">("home");
+  const [logs, setLogs] = useState<any[]>([]);
+  const [wrap, setWrap] = useState<boolean>(true);
+  const [currentLog, setCurrentLog] = useState<any | null>(null);
+  const [logContent, setLogContent] = useState<string>("");
 
   const refreshStatus = async () => {
     try {
@@ -48,68 +55,139 @@ function Content() {
     })();
   }, []);
 
+  const openLogs = async () => {
+    try {
+      const list = await mudfishLogList();
+      setLogs(Array.isArray(list) ? list : []);
+      setView("logs");
+    } catch (e) {
+      toaster.toast({ title: "Mudfish", body: `Failed to load logs: ${e}` });
+    }
+  };
+
+  const loadLog = async (id: string) => {
+    try {
+      const res = await mudfishReadLog(id);
+      const item = (logs || []).find((x) => x.id === id);
+      setCurrentLog({ ...res, label: item?.label || res?.id });
+      setLogContent(res?.content || "");
+      setWrap(true);
+      setView("logview");
+    } catch (e) {
+      toaster.toast({ title: "Mudfish", body: `Failed to read log: ${e}` });
+    }
+  };
+
   return (
     <PanelSection title="Mudfish">
-      <PanelSectionRow>
-        <div>{status}</div>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <div>IP: {ip}</div>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ButtonItem layout="below" onClick={async () => {
-          try {
-            const msg = await installMudfish();
-            toaster.toast({ title: "Mudfish", body: msg });
-            await refreshStatus();
-          } catch (e) {
-            toaster.toast({ title: "Mudfish", body: `Install failed: ${e}` });
-          }
-        }}>
-          Install/Update Mudfish
-        </ButtonItem>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ToggleField
-          label="Enable Mudfish"
-          checked={enabled}
-          disabled={busy}
-          onChange={async (val: boolean) => {
-            if (busy) return;
-            setBusy(true);
-            try {
-              const msg = await setMudfishEnabled(val);
-              // Confirm actual state from backend
-              const actual = await mudfishEnabled();
-              setEnabled(!!actual);
-              toaster.toast({ title: "Mudfish", body: msg });
-            } catch (e) {
-              toaster.toast({ title: "Mudfish", body: `Operation failed: ${e}` });
-            } finally {
-              setBusy(false);
-              await refreshIp();
-            }
-          }}
-        />
-      </PanelSectionRow>
+      {view === "home" && (
+        <>
+          <PanelSectionRow>
+            <div>{status}</div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <div>IP: {ip}</div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={async () => {
+              try {
+                const msg = await installMudfish();
+                toaster.toast({ title: "Mudfish", body: msg });
+                await refreshStatus();
+              } catch (e) {
+                toaster.toast({ title: "Mudfish", body: `Install failed: ${e}` });
+              }
+            }}>
+              Install/Update Mudfish
+            </ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ToggleField
+              label="Enable Mudfish"
+              checked={enabled}
+              disabled={busy}
+              onChange={async (val: boolean) => {
+                if (busy) return;
+                setBusy(true);
+                try {
+                  const msg = await setMudfishEnabled(val);
+                  const actual = await mudfishEnabled();
+                  setEnabled(!!actual);
+                  toaster.toast({ title: "Mudfish", body: msg });
+                } catch (e) {
+                  toaster.toast({ title: "Mudfish", body: `Operation failed: ${e}` });
+                } finally {
+                  setBusy(false);
+                  await refreshIp();
+                }
+              }}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={openLogs}>
+              View Logs
+            </ButtonItem>
+          </PanelSectionRow>
+        </>
+      )}
 
-      {/* <PanelSectionRow>
-        <div style={{ display: "flex", justifyContent: "center" }}>
-          <img src={logo} />
-        </div>
-      </PanelSectionRow> */}
+      {view === "logs" && (
+        <>
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => setView("home")}>Back</ButtonItem>
+          </PanelSectionRow>
+          {logs.map((l) => (
+            <PanelSectionRow key={l.id}>
+              <ButtonItem
+                layout="below"
+                onClick={() => loadLog(l.id)}
+                disabled={!l.exists}
+              >
+                {l.label}{!l.exists ? " (not found)" : ""}
+              </ButtonItem>
+            </PanelSectionRow>
+          ))}
+        </>
+      )}
 
-      {/*<PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          onClick={() => {
-            Navigation.Navigate("/decky-plugin-test");
-            Navigation.CloseSideMenus();
-          }}
-        >
-          Router
-        </ButtonItem>
-      </PanelSectionRow>*/}
+      {view === "logview" && (
+        <>
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => setView("logs")}>Back to Logs</ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <div style={{ width: "100%" }}>
+              <div style={{ marginBottom: 8 }}>
+                <div>{currentLog?.label || "Log"}</div>
+                <div style={{ opacity: 0.6, fontSize: "90%" }}>{currentLog?.path}</div>
+                {currentLog?.truncated ? (
+                  <div style={{ opacity: 0.6, fontSize: "90%" }}>
+                    Showing last {Math.floor((currentLog?.content?.length || 0)/1024)} KB
+                  </div>
+                ) : null}
+              </div>
+              <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 8 }}>
+                <ToggleField label="Wrap lines" checked={wrap} onChange={(v: boolean) => setWrap(!!v)} />
+                <ButtonItem onClick={() => currentLog?.id && loadLog(currentLog.id)}>Refresh</ButtonItem>
+              </div>
+              <div
+                style={{
+                  width: "100%",
+                  maxHeight: 360,
+                  overflow: "auto",
+                  background: "#00000022",
+                  padding: 8,
+                  borderRadius: 4,
+                  fontFamily: "monospace",
+                  whiteSpace: wrap ? "pre-wrap" as const : "pre" as const,
+                }}
+              >
+                {logContent || "(empty)"}
+              </div>
+            </div>
+          </PanelSectionRow>
+        </>
+      )}
     </PanelSection>
   );
 };
