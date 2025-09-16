@@ -1,20 +1,41 @@
 import { ButtonItem, PanelSection, PanelSectionRow, Navigation, staticClasses } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
+import { useEffect, useState } from "react";
 import { FaShip } from "react-icons/fa";
 
 // import logo from "../assets/logo.png";
 
 const installMudfish = callable<[], string>("install_mudfish");
 const launchMudfish = callable<[], string>("launch_mudfish");
+const mudfishStatus = callable<[], string>("mudfish_status");
 
 function Content() {
+  const [status, setStatus] = useState<string>("...");
+
+  const refreshStatus = async () => {
+    try {
+      const s = await mudfishStatus();
+      setStatus(s);
+    } catch {
+      setStatus("Status unavailable");
+    }
+  };
+
+  useEffect(() => {
+    refreshStatus();
+  }, []);
+
   return (
     <PanelSection title="Panel Section">
+      <PanelSectionRow>
+        <div> Status: {status} </div>
+      </PanelSectionRow>
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={async () => {
           try {
             const msg = await installMudfish();
             toaster.toast({ title: "Mudfish", body: msg });
+            await refreshStatus();
           } catch (e) {
             toaster.toast({ title: "Mudfish", body: `Install failed: ${e}` });
           }

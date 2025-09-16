@@ -12,13 +12,20 @@ class Plugin:
         script_path = os.path.join(decky.DECKY_PLUGIN_DIR, "backend", "utils", "mudfish-sysext-setup.sh")
         if not os.path.isfile(script_path):
             return "Installer script not found"
-        # Run via sh to avoid requiring executable bit
+        # Run with a sanitized environment to avoid lib clashes and PATH issues
+        clean_env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": decky.DECKY_USER_HOME,
+            "MUD_RUNTIME_BASE": os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish"),
+        }
+        # Use bash explicitly to avoid problematic /bin/sh variants
         proc = await asyncio.create_subprocess_exec(
-            "sh",
+            "/usr/bin/bash",
             script_path,
             cwd=os.path.dirname(script_path),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            env=clean_env,
         )
         out, _ = await proc.communicate()
         rc = proc.returncode
@@ -50,45 +57,41 @@ class Plugin:
         pass
 
     async def launch_mudfish(self) -> str:
-        runtime_dir = decky.DECKY_PLUGIN_RUNTIME_DIR
-        var_dir = os.path.join(runtime_dir, "var")
+        # Resolve user-space install path created by the installer script under Decky runtime
+        install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
+        current_link = os.path.join(install_base, "current")
+        install_dir = os.path.realpath(current_link) if os.path.exists(current_link) else None
+
+        if not install_dir:
+            # Fallback: pick the highest version directory under versions/
+            versions_dir = os.path.join(install_base, "versions")
+            if os.path.isdir(versions_dir):
+                try:
+                    versions = sorted(
+                        [d for d in os.listdir(versions_dir) if os.path.isdir(os.path.join(versions_dir, d))]
+                    )
+                    if versions:
+                        install_dir = os.path.join(versions_dir, versions[-1])
+                except Exception:
+                    pass
+
+        if not install_dir:
+            return "Mudfish not installed"
+
+        bin_path = os.path.join(install_dir, "bin", "mudrun-headless")
+        var_dir = os.path.join(install_dir, "var")
         os.makedirs(var_dir, exist_ok=True)
 
-        bin_path = "/opt/mudfish/5.17.19/bin/mudrun-headless"
-        target_var = "/opt/mudfish/5.17.19/var"
         if not os.path.isfile(bin_path):
-            return "Mudfish not installed"
-        if not os.path.isdir(target_var):
-            return "Mudfish var path missing"
+            return "Mudfish binary missing"
 
-        # Bind mount if not already mounted
+        # Launch mudfish headless (no mounts, uses var under install_dir)
         try:
-            mounted = False
-            with open("/proc/mounts", "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 2 and parts[1] == target_var:
-                        mounted = True
-                        break
-            if not mounted:
-                proc_mount = await asyncio.create_subprocess_exec(
-                    "mount", "--bind", var_dir, target_var,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                await proc_mount.wait()
-        except Exception as e:
-            decky.logger.error(f"bind mount failed: {e}")
-            return "Bind mount failed"
-
-        # Launch mudfish headless
-        try:
-            proc = await asyncio.create_subprocess_exec(
+            await asyncio.create_subprocess_exec(
                 bin_path, "-a", "0.0.0.0",
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            # Do not await; let it run in background
         except Exception as e:
             decky.logger.error(f"launch failed: {e}")
             return "Launch failed"
@@ -120,6 +123,30 @@ class Plugin:
             pass
 
         return ip
+
+    async def mudfish_status(self) -> str:
+        install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
+        current_link = os.path.join(install_base, "current")
+        if os.path.islink(current_link) or os.path.isdir(current_link):
+            try:
+                resolved = os.path.realpath(current_link)
+                version = os.path.basename(resolved)
+                if version:
+                    return f"Mudfish v{version} installed"
+            except Exception:
+                pass
+        # Fallback: detect any version folder
+        versions_dir = os.path.join(install_base, "versions")
+        if os.path.isdir(versions_dir):
+            try:
+                versions = sorted(
+                    [d for d in os.listdir(versions_dir) if os.path.isdir(os.path.join(versions_dir, d))]
+                )
+                if versions:
+                    return f"Mudfish v{versions[-1]} installed"
+            except Exception:
+                pass
+        return "Mudfish uninstalled"
 
     # Migrations that should be performed before entering `_main()`.
     async def _migration(self):
