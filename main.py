@@ -9,35 +9,109 @@ import decky
 
 class Plugin:
     async def install_mudfish(self) -> str:
-        script_path = os.path.join(decky.DECKY_PLUGIN_DIR, "backend", "utils", "mudfish-sysext-setup.sh")
-        if not os.path.isfile(script_path):
-            return "Installer script not found"
-        # Run with a sanitized environment to avoid lib clashes and PATH issues
-        clean_env = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": decky.DECKY_USER_HOME,
-            "MUD_RUNTIME_BASE": os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish"),
-        }
-        # Use bash explicitly to avoid problematic /bin/sh variants
-        proc = await asyncio.create_subprocess_exec(
-            "/usr/bin/bash",
-            script_path,
-            cwd=os.path.dirname(script_path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=clean_env,
-        )
-        out, _ = await proc.communicate()
-        rc = proc.returncode
-        decky.logger.info(f"mudfish installer exited rc={rc}")
-        if out:
+        # Begin installation
+        decky.logger.info("install: start")
+        # Installer URL (pin exact build)
+        url = "https://mudfish.net/releases/mudfish-5.17.19-linux-x86_64.sh"
+        # Resolve install base and versioned paths
+        install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
+        versions_dir = os.path.join(install_base, "versions")
+        os.makedirs(versions_dir, exist_ok=True)
+        installer_basename = os.path.basename(url)
+        # Parse version from URL for target directory name
+        m = re.search(r"mudfish-([0-9.]+)-linux", installer_basename)
+        if not m:
+            decky.logger.info("install: parse version failed")
+            return "Invalid installer URL"
+        version = m.group(1)
+        decky.logger.info(f"install: version {version}")
+        target_dir = os.path.join(versions_dir, version)
+        current_link = os.path.join(install_base, "current")
+
+        # Download and extract only if this version isn't present
+        if not os.path.isdir(target_dir):
+            # Prepare temporary installer path
+            tmp_dir = os.environ.get("TMPDIR", "/tmp")
+            tmp_installer = os.path.join(tmp_dir, f"mudfish-installer-{os.getpid()}.sh")
+            # Download installer (Python, no external deps)
+            decky.logger.info("install: downloading")
             try:
-                decky.logger.info(out.decode(errors="ignore")[-4000:])
+                import urllib.request
+                with urllib.request.urlopen(url) as r, open(tmp_installer, "wb") as f:
+                    while True:
+                        chunk = r.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+            except Exception as e:
+                decky.logger.info(f"install: download failed {e}")
+                return "Download failed"
+
+            # Mark installer executable (best-effort)
+            try:
+                os.chmod(tmp_installer, 0o755)
             except Exception:
                 pass
-        if rc == 0:
-            return "Install/Update completed"
-        return f"Install failed (rc={rc})"
+
+            # Extract self-extracting archive into version directory
+            decky.logger.info("install: extracting")
+            # Run extraction with a clean environment to avoid library/path conflicts
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": decky.DECKY_USER_HOME,
+                "TMPDIR": tmp_dir,
+            }
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+                proc_ex = await asyncio.create_subprocess_exec(
+                    "/bin/sh", tmp_installer, "--target", target_dir, "--noexec",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=env,
+                )
+                out_ex, _ = await proc_ex.communicate()
+                if proc_ex.returncode != 0:
+                    try:
+                        decky.logger.info((out_ex or b"").decode(errors="ignore")[-2000:])
+                    except Exception:
+                        pass
+                    try:
+                        if os.path.isdir(target_dir):
+                            import shutil
+                            shutil.rmtree(target_dir, ignore_errors=True)
+                    finally:
+                        return "Extract failed"
+            finally:
+                # Cleanup temporary installer file
+                try:
+                    if os.path.exists(tmp_installer):
+                        os.remove(tmp_installer)
+                except Exception:
+                    pass
+            decky.logger.info("install: extracted")
+
+        # Ensure expected runtime subdirectories exist
+        os.makedirs(os.path.join(target_dir, "var"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, "bin"), exist_ok=True)
+
+        # Atomically update the "current" version symlink
+        tmp_link = os.path.join(install_base, ".current.tmp")
+        decky.logger.info("install: update current link")
+        try:
+            try:
+                if os.path.islink(tmp_link) or os.path.exists(tmp_link):
+                    os.unlink(tmp_link)
+            except Exception:
+                pass
+            os.makedirs(install_base, exist_ok=True)
+            os.symlink(target_dir, tmp_link)
+            os.replace(tmp_link, current_link)
+        except Exception as e:
+            decky.logger.error(f"install: symlink failed {e}")
+            return "Install failed"
+
+        decky.logger.info("install: done")
+        return "Install/Update completed"
 
     # Asyncio-compatible long-running code, executed in a task when the plugin is loaded
     async def _main(self):
