@@ -84,7 +84,7 @@ function Content() {
       setLogs(Array.isArray(list) ? list : []);
       setView("logs");
     } catch (e) {
-      toaster.toast({ title: "Mudfish", body: `Failed to load logs: ${e}` });
+      console.warn("Failed to load logs", e);
     }
   };
 
@@ -97,7 +97,7 @@ function Content() {
       setWrap(true);
       setView("logview");
     } catch (e) {
-      toaster.toast({ title: "Mudfish", body: `Failed to read log: ${e}` });
+      console.warn("Failed to read log", e);
     }
   };
 
@@ -130,11 +130,10 @@ function Content() {
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={async () => {
               try {
-                const msg = await installMudfish();
-                toaster.toast({ title: "Mudfish", body: msg });
+                await installMudfish();
                 await refreshStatus();
               } catch (e) {
-                toaster.toast({ title: "Mudfish", body: `Install failed: ${e}` });
+                console.warn("Install failed", e);
               }
             }}>
               Install/Update Mudfish
@@ -152,9 +151,17 @@ function Content() {
                   const msg = await setMudfishEnabled(val);
                   const actual = await mudfishEnabled();
                   setEnabled(!!actual);
-                  toaster.toast({ title: "Mudfish", body: msg });
+                  if (val) {
+                    // Only notify when launching/enabling
+                    toaster.toast({ title: "Mudfish", body: msg });
+                  }
                 } catch (e) {
-                  toaster.toast({ title: "Mudfish", body: `Operation failed: ${e}` });
+                  if (val) {
+                    // Notify failures only on launch attempts
+                    toaster.toast({ title: "Mudfish", body: `Operation failed: ${e}` });
+                  } else {
+                    console.warn("Disable failed", e);
+                  }
                 } finally {
                   setBusy(false);
                   await refreshIp();
@@ -176,10 +183,9 @@ function Content() {
                   layout="below"
                   onClick={async () => {
                     try {
-                      const msg = await openWebUi();
-                      toaster.toast({ title: "Mudfish", body: `${msg} (${webUrl})` });
+                      await openWebUi();
                     } catch (e) {
-                      toaster.toast({ title: "Mudfish", body: `Open failed: ${e}` });
+                      console.warn("Open Web UI failed", e);
                     }
                   }}
                 >
