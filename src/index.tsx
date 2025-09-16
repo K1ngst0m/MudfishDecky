@@ -8,27 +8,42 @@ import { FaShip } from "react-icons/fa";
 const installMudfish = callable<[], string>("install_mudfish");
 const launchMudfish = callable<[], string>("launch_mudfish");
 const mudfishStatus = callable<[], string>("mudfish_status");
+const getLanIp = callable<[], string>("get_lan_ip");
 
 function Content() {
   const [status, setStatus] = useState<string>("...");
+  const [ip, setIp] = useState<string>("...");
 
   const refreshStatus = async () => {
     try {
       const s = await mudfishStatus();
       setStatus(s);
     } catch {
-      setStatus("Status unavailable");
+      setStatus("Unavailable");
+    }
+  };
+
+  const refreshIp = async () => {
+    try {
+      const v = await getLanIp();
+      setIp(v);
+    } catch {
+      setIp("unknown");
     }
   };
 
   useEffect(() => {
     refreshStatus();
+    refreshIp();
   }, []);
 
   return (
-    <PanelSection title="Panel Section">
+    <PanelSection title="Mudfish">
       <PanelSectionRow>
-        <div> Status: {status} </div>
+        <div>{status}</div>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <div>IP: {ip}</div>
       </PanelSectionRow>
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={async () => {

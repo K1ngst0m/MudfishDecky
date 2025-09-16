@@ -8,6 +8,67 @@ import re
 import decky
 
 class Plugin:
+    def _pick_private_ipv4(self, addrs: list[str]) -> str:
+        for pref in (r"^192\.168\.", r"^10\.", r"^172\.(1[6-9]|2[0-9]|3[0-1])\."):
+            for a in addrs:
+                try:
+                    if re.match(pref, a):
+                        return a
+                except Exception:
+                    pass
+        return ""
+
+    async def get_lan_ip(self) -> str:
+        # Try iproute2 for global IPv4s and pick an RFC1918 address
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "sh", "-c",
+                "ip -4 -o addr show up scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await proc.communicate()
+            candidates = [x for x in out.decode().split() if re.match(r"^\d+\.\d+\.\d+\.\d+$", x)]
+            ip = self._pick_private_ipv4(candidates)
+            if ip:
+                return ip
+        except Exception:
+            pass
+
+        # Fallback to hostname -I (all assigned addresses)
+        try:
+            proc2 = await asyncio.create_subprocess_exec(
+                "sh", "-c",
+                "hostname -I 2>/dev/null | tr ' ' '\n' | grep -Eo '^[0-9]+(\.[0-9]+){3}$'",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out2, _ = await proc2.communicate()
+            candidates2 = [x for x in out2.decode().split() if re.match(r"^\d+\.\d+\.\d+\.\d+$", x)]
+            ip2 = self._pick_private_ipv4(candidates2)
+            if ip2:
+                return ip2
+        except Exception:
+            pass
+
+        # Python-only fallback via routing decision (UDP trick)
+        try:
+            import socket
+            for probe in ("192.168.0.1", "10.0.0.1", "172.16.0.1", "1.1.1.1"):
+                try:
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s.settimeout(0.2)
+                    s.connect((probe, 80))
+                    addr = s.getsockname()[0]
+                    s.close()
+                    if self._pick_private_ipv4([addr]):
+                        return addr
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        return "unknown"
     def _is_mounted(self, path: str) -> bool:
         try:
             with open("/proc/mounts", "r", encoding="utf-8", errors="ignore") as f:
@@ -236,33 +297,8 @@ class Plugin:
             return "Launch failed"
         decky.logger.info("launch: spawned")
 
-        # Determine IP address
-        ip = "unknown"
-        try:
-            proc_ip = await asyncio.create_subprocess_exec(
-                "sh", "-c", "ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p'",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            out, _ = await proc_ip.communicate()
-            ip_s = out.decode().strip()
-            if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip_s):
-                ip = ip_s
-            else:
-                # Fallback to hostname -I first IPv4
-                proc_hi = await asyncio.create_subprocess_exec(
-                    "sh", "-c", "hostname -I 2>/dev/null | tr ' ' '\n' | grep -Eo '^[0-9]+(\.[0-9]+){3}$' | head -n1",
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                out2, _ = await proc_hi.communicate()
-                ip2 = out2.decode().strip()
-                if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip2):
-                    ip = ip2
-        except Exception:
-            pass
-
-        return ip
+        # Determine LAN IP address using the same logic exposed to frontend
+        return await self.get_lan_ip()
 
     async def mudfish_status(self) -> str:
         install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
