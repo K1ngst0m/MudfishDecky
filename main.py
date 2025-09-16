@@ -587,6 +587,41 @@ class Plugin:
             text = ""
         return {"id": log_id, "path": path, "exists": True, "size": size, "truncated": truncated, "content": text}
 
+    async def mudfish_web_ui_url(self) -> str:
+        # Only meaningful if service enabled
+        try:
+            if not await self.mudfish_enabled():
+                return ""
+        except Exception:
+            pass
+        # Default to LAN IP and known default port if parsing fails
+        lan = await self.get_lan_ip()
+        port = None
+        # Parse from mudrun log if available
+        try:
+            res = await self.mudfish_read_log("mudrun", 128)
+            content = (res or {}).get("content", "")
+            if content:
+                import re as _re
+                matches = _re.findall(r"Listening\s+([0-9.]+):(\d+)", content)
+                if matches:
+                    addr, p = matches[-1]
+                    port = int(p)
+                    host = lan
+                    if addr and addr not in ("0.0.0.0", "127.0.0.1"):
+                        host = addr
+                    if host and port:
+                        return f"http://{host}:{port}"
+        except Exception:
+            pass
+        # Fallback: assume default port 8282 when enabled and LAN IP is known
+        try:
+            if lan and lan != "unknown":
+                return f"http://{lan}:{port or 8282}"
+        except Exception:
+            pass
+        return ""
+
     # Migrations that should be performed before entering `_main()`.
     async def _migration(self):
         decky.logger.info("Migrating MudfishDecky paths (if present)")

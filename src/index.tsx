@@ -12,6 +12,7 @@ const mudfishEnabled = callable<[], boolean>("mudfish_enabled");
 const setMudfishEnabled = callable<[boolean], string>("set_mudfish_enabled");
 const mudfishLogList = callable<[], any>("mudfish_log_list");
 const mudfishReadLog = callable<[string], any>("mudfish_read_log");
+const mudfishWebUrl = callable<[], string>("mudfish_web_ui_url");
 
 function Content() {
   const [status, setStatus] = useState<string>("...");
@@ -23,6 +24,7 @@ function Content() {
   const [wrap, setWrap] = useState<boolean>(true);
   const [currentLog, setCurrentLog] = useState<any | null>(null);
   const [logContent, setLogContent] = useState<string>("");
+  const [webUrl, setWebUrl] = useState<string>("");
 
   const refreshStatus = async () => {
     try {
@@ -52,8 +54,19 @@ function Content() {
       } catch {
         setEnabled(false);
       }
+      try {
+        const u = await mudfishWebUrl();
+        setWebUrl(u || "");
+      } catch {}
     })();
   }, []);
+
+  const refreshWebUrl = async () => {
+    try {
+      const u = await mudfishWebUrl();
+      setWebUrl(u || "");
+    } catch {}
+  };
 
   const openLogs = async () => {
     try {
@@ -119,10 +132,16 @@ function Content() {
                 } finally {
                   setBusy(false);
                   await refreshIp();
+                  await refreshWebUrl();
                 }
               }}
             />
           </PanelSectionRow>
+          {enabled && webUrl && (
+            <PanelSectionRow>
+              <div>Web UI: {webUrl}</div>
+            </PanelSectionRow>
+          )}
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={openLogs}>
               View Logs
