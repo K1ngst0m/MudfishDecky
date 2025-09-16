@@ -1,7 +1,7 @@
 {
   "name": "MudfishDecky",
   "author": "MudfishDecky Contributors",
-  "flags": ["_root"],
+  "flags": ["root"],
   "api_version": 1,
   "publish": {
     "tags": ["mudfish", "vpn", "network"],

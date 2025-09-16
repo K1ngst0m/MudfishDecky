@@ -8,6 +8,16 @@ import re
 import decky
 
 class Plugin:
+    def _is_mounted(self, path: str) -> bool:
+        try:
+            with open("/proc/mounts", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == path:
+                        return True
+        except Exception:
+            pass
+        return False
     async def install_mudfish(self) -> str:
         # Begin installation
         decky.logger.info("install: start")
@@ -122,7 +132,21 @@ class Plugin:
     # completely removed
     async def _unload(self):
         decky.logger.info("MudfishDecky unloading")
-        pass
+        try:
+            opt_mount = getattr(self, "_mudfish_opt_dir", None)
+            if opt_mount and self._is_mounted(opt_mount):
+                decky.logger.info("unload: umount mudfish")
+                try:
+                    proc_u = await asyncio.create_subprocess_exec(
+                        "/usr/bin/umount", opt_mount,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await proc_u.communicate()
+                except Exception:
+                    pass
+        finally:
+            pass
 
     # Function called after `_unload` during uninstall, utilize this to clean up processes and other remnants of your
     # plugin that may remain on the system
@@ -131,7 +155,11 @@ class Plugin:
         pass
 
     async def launch_mudfish(self) -> str:
-        # Resolve user-space install path created by the installer script under Decky runtime
+        decky.logger.info("launch: start")
+        if os.geteuid() != 0:
+            decky.logger.info("launch: not root")
+            return "Launch requires root"
+        # Resolve install path under Decky runtime
         install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
         current_link = os.path.join(install_base, "current")
         install_dir = os.path.realpath(current_link) if os.path.exists(current_link) else None
@@ -152,23 +180,61 @@ class Plugin:
         if not install_dir:
             return "Mudfish not installed"
 
-        bin_path = os.path.join(install_dir, "bin", "mudrun-headless")
-        var_dir = os.path.join(install_dir, "var")
+        version = os.path.basename(install_dir)
+        opt_dir = os.path.join("/opt", "mudfish", version)
+        try:
+            os.makedirs(os.path.dirname(opt_dir), exist_ok=True)
+            os.makedirs(opt_dir, exist_ok=True)
+        except Exception:
+            pass
+
+        if not self._is_mounted(opt_dir):
+            decky.logger.info(f"launch: bind {install_dir} -> {opt_dir}")
+            try:
+                proc_m = await asyncio.create_subprocess_exec(
+                    "/usr/bin/mount", "--bind", install_dir, opt_dir,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
+                out_m, _ = await proc_m.communicate()
+                if proc_m.returncode != 0:
+                    try:
+                        decky.logger.info((out_m or b"").decode(errors="ignore")[-2000:])
+                    except Exception:
+                        pass
+                    return "Bind mount failed"
+            except Exception as e:
+                decky.logger.error(f"bind mount failed: {e}")
+                return "Bind mount failed"
+        self._mudfish_opt_dir = opt_dir
+
+        bin_path = os.path.join(opt_dir, "bin", "mudrun-headless")
+        var_dir = os.path.join(opt_dir, "var")
         os.makedirs(var_dir, exist_ok=True)
 
         if not os.path.isfile(bin_path):
             return "Mudfish binary missing"
 
-        # Launch mudfish headless (no mounts, uses var under install_dir)
+        # Launch mudfish headless with a clean env and stable cwd
         try:
+            env = {
+                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                "HOME": getattr(decky, "HOME", "/root"),
+                "LANG": os.environ.get("LANG", "C.UTF-8"),
+                "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
+            }
+            decky.logger.info(f"launch: env HOME={env['HOME']} PATH={env['PATH']}")
             await asyncio.create_subprocess_exec(
                 bin_path, "-a", "0.0.0.0",
+                cwd=opt_dir,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=env,
             )
         except Exception as e:
             decky.logger.error(f"launch failed: {e}")
             return "Launch failed"
+        decky.logger.info("launch: spawned")
 
         # Determine IP address
         ip = "unknown"
