@@ -13,6 +13,9 @@ const setMudfishEnabled = callable<[boolean], string>("set_mudfish_enabled");
 const mudfishLogList = callable<[], any>("mudfish_log_list");
 const mudfishReadLog = callable<[string], any>("mudfish_read_log");
 const mudfishWebUrl = callable<[], string>("mudfish_web_ui_url");
+const getWebBindConfig = callable<[], { mode: string; addr: string }>("get_web_bind_config");
+const setWebBindConfig = callable<[string, string], string>("set_web_bind_config");
+const openWebUi = callable<[], string>("open_mudfish_web_ui");
 
 function Content() {
   const [status, setStatus] = useState<string>("...");
@@ -25,6 +28,7 @@ function Content() {
   const [currentLog, setCurrentLog] = useState<any | null>(null);
   const [logContent, setLogContent] = useState<string>("");
   const [webUrl, setWebUrl] = useState<string>("");
+  const [bindMode, setBindMode] = useState<"local" | "auto">("auto");
 
   const refreshStatus = async () => {
     try {
@@ -57,6 +61,12 @@ function Content() {
       try {
         const u = await mudfishWebUrl();
         setWebUrl(u || "");
+      } catch {}
+      try {
+        const cfg = await getWebBindConfig();
+        let m = (cfg?.mode as any) || "auto";
+        if (m !== "local" && m !== "auto") m = "auto";
+        setBindMode(m);
       } catch {}
     })();
   }, []);
@@ -102,6 +112,22 @@ function Content() {
             <div>IP: {ip}</div>
           </PanelSectionRow>
           <PanelSectionRow>
+            <ToggleField
+              label="Allow LAN Access"
+              checked={bindMode === "auto"}
+              disabled={busy || enabled}
+              onChange={async (checked: boolean) => {
+                const m: "local" | "auto" = checked ? "auto" : "local";
+                setBindMode(m);
+                try {
+                  await setWebBindConfig(m, "");
+                } catch (err) {
+                  console.warn("bind update failed", err);
+                }
+              }}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
             <ButtonItem layout="below" onClick={async () => {
               try {
                 const msg = await installMudfish();
@@ -138,9 +164,29 @@ function Content() {
             />
           </PanelSectionRow>
           {enabled && webUrl && (
-            <PanelSectionRow>
-              <div>Web UI: {webUrl}</div>
-            </PanelSectionRow>
+            <>
+              <PanelSectionRow>
+                <div style={{ fontWeight: 600 }}>Web UI</div>
+              </PanelSectionRow>
+              <PanelSectionRow>
+                <div style={{ width: "100%", wordBreak: "break-all", opacity: 0.8, fontSize: "90%" }}>{webUrl}</div>
+              </PanelSectionRow>
+              <PanelSectionRow>
+                <ButtonItem
+                  layout="below"
+                  onClick={async () => {
+                    try {
+                      const msg = await openWebUi();
+                      toaster.toast({ title: "Mudfish", body: `${msg} (${webUrl})` });
+                    } catch (e) {
+                      toaster.toast({ title: "Mudfish", body: `Open failed: ${e}` });
+                    }
+                  }}
+                >
+                  Open in Steam
+                </ButtonItem>
+              </PanelSectionRow>
+            </>
           )}
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={openLogs}>

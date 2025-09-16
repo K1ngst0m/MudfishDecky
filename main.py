@@ -23,6 +23,8 @@ class Plugin:
             "mudflow": "mudflow_stdout.txt",
             "mudrun": "mudrun_stdout.txt",
         }
+        # Settings path
+        self._settings_file = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
     def _pick_private_ipv4(self, addrs: list[str]) -> str:
         for pref in (r"^192\.168\.", r"^10\.", r"^172\.(1[6-9]|2[0-9]|3[0-1])\."):
             for a in addrs:
@@ -230,6 +232,63 @@ class Plugin:
         decky.logger.info("MudfishDecky uninstalled")
         pass
 
+    # --- Settings helpers ---
+    def _default_settings(self) -> dict:
+        return {
+            "web_bind": {"mode": "auto", "addr": ""},  # modes: local|auto|custom
+        }
+
+    def _load_settings(self) -> dict:
+        s = self._default_settings()
+        try:
+            os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
+            if os.path.isfile(self._settings_file):
+                import json
+                with open(self._settings_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    s.update(data)
+        except Exception as e:
+            decky.logger.error(f"settings load failed: {e}")
+        return s
+
+    def _save_settings(self, s: dict) -> None:
+        try:
+            os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
+            import json, tempfile
+            tmp = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, ".settings.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(s, f)
+            os.replace(tmp, self._settings_file)
+        except Exception as e:
+            decky.logger.error(f"settings save failed: {e}")
+
+    async def get_web_bind_config(self):
+        s = self._load_settings()
+        wb = s.get("web_bind", {}) or {}
+        mode = wb.get("mode") or "auto"
+        addr = wb.get("addr") or ""
+        if mode not in ("local", "auto", "custom"):
+            mode = "auto"
+        return {"mode": mode, "addr": addr}
+
+    async def set_web_bind_config(self, mode: str, addr: str = "") -> str:
+        if await self.mudfish_enabled():
+            return "Disable Mudfish before changing web binding"
+        mode = (mode or "").strip().lower()
+        addr = (addr or "").strip()
+        if mode not in ("local", "auto", "custom"):
+            return "Invalid mode"
+        if mode == "custom":
+            # Validate IPv4 address, allow 0.0.0.0 and 127.0.0.1
+            import re as _re
+            if not _re.match(r"^\d+\.\d+\.\d+\.\d+$", addr):
+                return "Enter a valid IPv4 address"
+        s = self._load_settings()
+        s["web_bind"] = {"mode": mode, "addr": addr if mode == "custom" else ""}
+        self._save_settings(s)
+        return "Web binding updated"
+
     async def launch_mudfish(self) -> str:
         decky.logger.info("launch: start")
         if os.geteuid() != 0:
@@ -302,8 +361,24 @@ class Plugin:
             decky.logger.info(f"launch: env HOME={env['HOME']} PATH={env['PATH']}")
             # Start in a new session so we can kill the whole group on disable
             import os as _os
+            # Determine bind args from settings
+            bind_args: list[str] = []
+            try:
+                cfg = await self.get_web_bind_config()
+                mode = (cfg.get("mode") or "auto").lower()
+                addr = (cfg.get("addr") or "").strip()
+                if mode == "auto":
+                    bind_args = ["-a", "0.0.0.0"]
+                elif mode == "custom" and addr:
+                    bind_args = ["-a", addr]
+                else:
+                    # local: rely on default 127.0.0.1, pass no -a
+                    bind_args = []
+            except Exception:
+                bind_args = ["-a", "0.0.0.0"]
+
             proc = await asyncio.create_subprocess_exec(
-                bin_path, "-a", "0.0.0.0",
+                bin_path, *bind_args,
                 cwd=opt_dir,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -596,6 +671,13 @@ class Plugin:
             pass
         # Default to LAN IP and known default port if parsing fails
         lan = await self.get_lan_ip()
+        # Read desired bind mode to tailor host presentation
+        try:
+            cfg = await self.get_web_bind_config()
+            mode = (cfg.get("mode") or "auto").lower()
+            custom = (cfg.get("addr") or "").strip()
+        except Exception:
+            mode, custom = "auto", ""
         port = None
         # Parse from mudrun log if available
         try:
@@ -607,20 +689,69 @@ class Plugin:
                 if matches:
                     addr, p = matches[-1]
                     port = int(p)
-                    host = lan
-                    if addr and addr not in ("0.0.0.0", "127.0.0.1"):
+                    # Choose host presentation based on actual bind
+                    host = ""
+                    if addr.startswith("127."):
+                        host = "localhost"
+                    elif addr == "0.0.0.0":
+                        host = lan if lan and lan != "unknown" else ""
+                    else:
                         host = addr
                     if host and port:
                         return f"http://{host}:{port}"
         except Exception:
             pass
-        # Fallback: assume default port 8282 when enabled and LAN IP is known
+        # Fallback: assume default port 8282 using configured mode
         try:
+            p = port or 8282
+            if mode == "local":
+                return f"http://localhost:{p}"
+            if mode == "custom" and custom:
+                if custom == "0.0.0.0":
+                    if lan and lan != "unknown":
+                        return f"http://{lan}:{p}"
+                elif custom.startswith("127."):
+                    return f"http://localhost:{p}"
+                else:
+                    return f"http://{custom}:{p}"
+            # auto
             if lan and lan != "unknown":
-                return f"http://{lan}:{port or 8282}"
+                return f"http://{lan}:{p}"
         except Exception:
             pass
         return ""
+
+    async def open_mudfish_web_ui(self) -> str:
+        url = await self.mudfish_web_ui_url()
+        if not url:
+            return "Web UI URL unavailable"
+        user = getattr(decky, "DECKY_USER", "deck")
+        home = getattr(decky, "DECKY_USER_HOME", "/home/deck")
+        env = {"HOME": home, "USER": user, "PATH": "/usr/bin:/bin:/usr/local/bin"}
+
+        # Try SteamOS-specific helper first, then fall back.
+        primary_cmd = f"sudo -u {user} steamos-open '{url}'"
+        secondary_cmd = f"sudo -u {user} /usr/bin/steam 'steam://openurl/{url}'"
+        tertiary_cmd = f"sudo -u {user} xdg-open '{url}'"
+        decky.logger.info(f"open_web_ui: url={url}")
+        for tag, cmd in (("primary", primary_cmd), ("secondary", secondary_cmd), ("tertiary", tertiary_cmd)):
+            try:
+                decky.logger.info(f"open_web_ui: trying {tag} cmd: {cmd}")
+                proc = await asyncio.create_subprocess_exec(
+                    "sh", "-c", cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=env,
+                )
+                out, _ = await proc.communicate()
+                rc = proc.returncode
+                tail = (out or b"").decode(errors="ignore").strip()[-400:]
+                decky.logger.info(f"open_web_ui: {tag} rc={rc} out_tail={tail!r}")
+                if rc == 0:
+                    return "Opening in Steam browser"
+            except Exception as e:
+                decky.logger.error(f"open_web_ui: {tag} failed: {e}")
+        return "Failed to open in Steam browser (see plugin log)"
 
     # Migrations that should be performed before entering `_main()`.
     async def _migration(self):
