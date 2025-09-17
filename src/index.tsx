@@ -1,4 +1,4 @@
-import { ButtonItem, PanelSection, PanelSectionRow, Navigation, staticClasses, ToggleField } from "@decky/ui";
+import { ButtonItem, PanelSection, PanelSectionRow, Navigation, staticClasses, ToggleField, Field } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaShip } from "react-icons/fa";
@@ -106,29 +106,10 @@ function Content() {
       {view === "home" && (
         <>
           <PanelSectionRow>
-            <div>{status}</div>
+            <Field bottomSeparator="standard" padding="compact">{status}</Field>
           </PanelSectionRow>
           <PanelSectionRow>
-            <div>IP: {ip}</div>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ToggleField
-              label="Allow LAN Access"
-              checked={bindMode === "auto"}
-              disabled={busy || enabled}
-              onChange={async (checked: boolean) => {
-                const m: "local" | "auto" = checked ? "auto" : "local";
-                setBindMode(m);
-                try {
-                  await setWebBindConfig(m, "");
-                } catch (err) {
-                  console.warn("bind update failed", err);
-                }
-              }}
-            />
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={async () => {
+            <ButtonItem bottomSeparator="thick" layout="below" onClick={async () => {
               try {
                 await installMudfish();
                 await refreshStatus();
@@ -141,9 +122,28 @@ function Content() {
           </PanelSectionRow>
           <PanelSectionRow>
             <ToggleField
+              label="Allow LAN Access"
+              checked={bindMode === "auto"}
+              disabled={busy || enabled}
+              bottomSeparator="standard"
+              onChange={async (checked: boolean) => {
+                const m: "local" | "auto" = checked ? "auto" : "local";
+                setBindMode(m);
+                try {
+                  await setWebBindConfig(m, "");
+                } catch (err) {
+                  console.warn("bind update failed", err);
+                }
+              }}
+            />
+          </PanelSectionRow>
+          
+          <PanelSectionRow>
+            <ToggleField
               label="Enable Mudfish"
               checked={enabled}
               disabled={busy}
+              bottomSeparator="standard"
               onChange={async (val: boolean) => {
                 if (busy) return;
                 setBusy(true);
@@ -173,14 +173,11 @@ function Content() {
           {enabled && webUrl && (
             <>
               <PanelSectionRow>
-                <div style={{ fontWeight: 600 }}>Web UI</div>
-              </PanelSectionRow>
-              <PanelSectionRow>
                 <div style={{ width: "100%", wordBreak: "break-all", opacity: 0.8, fontSize: "90%" }}>{webUrl}</div>
               </PanelSectionRow>
               <PanelSectionRow>
                 <ButtonItem
-                  layout="below"
+                  layout="below" bottomSeparator="thick"
                   onClick={async () => {
                     try {
                       await openWebUi();
@@ -195,9 +192,7 @@ function Content() {
             </>
           )}
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={openLogs}>
-              View Logs
-            </ButtonItem>
+            <ButtonItem layout="below" onClick={openLogs}>View Logs</ButtonItem>
           </PanelSectionRow>
         </>
       )}
