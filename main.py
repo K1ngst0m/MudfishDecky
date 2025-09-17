@@ -25,6 +25,37 @@ class Plugin:
         }
         # Settings path
         self._settings_file = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
+
+    def _pick_latest_version(self, versions_dir: str) -> str | None:
+        try:
+            if not os.path.isdir(versions_dir):
+                return None
+            best_tuple = None
+            best_path = None
+            for entry in os.listdir(versions_dir):
+                full_path = os.path.join(versions_dir, entry)
+                if not os.path.isdir(full_path):
+                    continue
+                parts = entry.split(".")
+                version_parts = []
+                valid = True
+                for part in parts:
+                    try:
+                        version_parts.append(int(part))
+                    except Exception:
+                        valid = False
+                        break
+                if not valid or not version_parts:
+                    continue
+                version_tuple = tuple(version_parts)
+                if best_tuple is None or version_tuple > best_tuple:
+                    best_tuple = version_tuple
+                    best_path = full_path
+            if best_path and os.path.isdir(best_path):
+                return best_path
+        except Exception:
+            pass
+        return None
     def _pick_private_ipv4(self, addrs: list[str]) -> str:
         for pref in (r"^192\.168\.", r"^10\.", r"^172\.(1[6-9]|2[0-9]|3[0-1])\."):
             for a in addrs:
@@ -377,15 +408,9 @@ class Plugin:
         if not install_dir:
             # Fallback: pick the highest version directory under versions/
             versions_dir = os.path.join(install_base, "versions")
-            if os.path.isdir(versions_dir):
-                try:
-                    versions = sorted(
-                        [d for d in os.listdir(versions_dir) if os.path.isdir(os.path.join(versions_dir, d))]
-                    )
-                    if versions:
-                        install_dir = os.path.join(versions_dir, versions[-1])
-                except Exception:
-                    pass
+            latest_dir = self._pick_latest_version(versions_dir)
+            if latest_dir and os.path.isdir(latest_dir):
+                install_dir = latest_dir
 
         if not install_dir:
             return "Mudfish not installed"
@@ -639,15 +664,11 @@ class Plugin:
                 pass
         # Fallback: detect any version folder
         versions_dir = os.path.join(install_base, "versions")
-        if os.path.isdir(versions_dir):
-            try:
-                versions = sorted(
-                    [d for d in os.listdir(versions_dir) if os.path.isdir(os.path.join(versions_dir, d))]
-                )
-                if versions:
-                    return f"Mudfish v{versions[-1]} installed"
-            except Exception:
-                pass
+        latest_dir = self._pick_latest_version(versions_dir)
+        if latest_dir and os.path.isdir(latest_dir):
+            version = os.path.basename(latest_dir)
+            if version:
+                return f"Mudfish v{version} installed"
         return "Mudfish uninstalled"
 
     # --- Logs: list + read helpers ---
@@ -670,10 +691,13 @@ class Plugin:
         # Fallback: look for a version folder and pick highest
         try:
             versions_dir = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish", "versions")
-            if os.path.isdir(versions_dir):
-                versions = sorted([d for d in os.listdir(versions_dir) if os.path.isdir(os.path.join(versions_dir, d))])
-                if versions:
-                    return os.path.join("/opt", "mudfish", versions[-1])
+            latest_dir = self._pick_latest_version(versions_dir)
+            if latest_dir and os.path.isdir(latest_dir):
+                version = os.path.basename(latest_dir)
+                if version:
+                    opt_candidate = os.path.join("/opt", "mudfish", version)
+                    if os.path.isdir(opt_candidate):
+                        return opt_candidate
         except Exception:
             pass
         return None
