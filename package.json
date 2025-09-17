@@ -10,22 +10,19 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kingstom/mudfish-decky-plugin.git"
+    "url": "git+https://github.com/kingstom/MudfishDecky.git"
   },
   "keywords": [
-    "decky",
     "plugin",
     "mudfish",
-    "vpn",
-    "steam-deck",
-    "deck"
+    "vpn"
   ],
-  "author": "You <you@you.tld>",
+  "author": "Kingstom <kingstom.chen@gmail.com>",
   "license": "BSD-3-Clause",
   "bugs": {
-    "url": "https://github.com/kingstom/mudfish-decky-plugin/issues"
+    "url": "https://github.com/kingstom/MudfishDecky/issues"
   },
-  "homepage": "https://github.com/kingstom/mudfish-decky-plugin#readme",
+  "homepage": "https://github.com/kingstom/MudfishDecky#readme",
   "devDependencies": {
     "@decky/rollup": "^1.0.1",
     "@decky/ui": "^4.10.6",
