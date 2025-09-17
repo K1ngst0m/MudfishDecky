@@ -2,6 +2,8 @@
 
 Control Mudfish VPN from the Steam Deck.
 
+![ss](screenshots/panel_preview.jpg)
+
 What it does
 - Enable/Disable Mudfish from Quick Access.
 - Open the Mudfish Web Dashboard in the Steam browser.
