@@ -99,19 +99,83 @@ class Plugin:
     async def install_mudfish(self) -> str:
         # Begin installation
         decky.logger.info("install: start")
-        # Installer URL (pin exact build)
-        url = "https://mudfish.net/releases/mudfish-5.17.19-linux-x86_64.sh"
+        # Discover the latest installer URL dynamically
+        import urllib.request, urllib.parse, re as _re, ssl as _ssl, os as _os
+        base_url = "https://mudfish.net/releases/"
+
+        def _mk_ssl_context(allow_insecure: bool = False):
+            try:
+                if allow_insecure:
+                    return _ssl._create_unverified_context()
+                cafile = "/etc/ssl/certs/ca-certificates.crt"
+                if _os.path.isfile(cafile):
+                    return _ssl.create_default_context(cafile=cafile)
+                return _ssl.create_default_context()
+            except Exception:
+                return None
+
+        version = ""
+        url = ""
+        try:
+            req = urllib.request.Request(base_url, headers={
+                "User-Agent": "Mozilla/5.0 (DeckyPlugin; +https://deckbrew.xyz)",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            })
+            ctx = _mk_ssl_context(False)
+            try:
+                with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+                    html = resp.read().decode(errors="ignore")
+            except Exception as e1:
+                decky.logger.error(f"latest: fetch failed (verifying): {e1}")
+                # Retry without verification as a last resort
+                try:
+                    with urllib.request.urlopen(req, timeout=20, context=_mk_ssl_context(True)) as resp2:
+                        html = resp2.read().decode(errors="ignore")
+                except Exception as e2:
+                    decky.logger.error(f"latest: fetch failed (insecure): {e2}")
+                    html = ""
+
+            hrefs = _re.findall(r'href\s*=\s*"([^"]+)"', html) if html else []
+            pat = _re.compile(r"mudfish-([0-9]+(?:\.[0-9]+)*)-linux-x86_64\.sh")
+
+            best_ver = None
+            best_url = None
+            for h in hrefs:
+                m = pat.search(h)
+                if not m:
+                    continue
+                v = m.group(1)
+                full = urllib.parse.urljoin(base_url, h)
+                # parse version tuple inline
+                def _vt(s: str):
+                    arr = []
+                    for p in (s or "").split("."):
+                        try:
+                            arr.append(int(p))
+                        except Exception:
+                            arr.append(0)
+                    return tuple(arr)
+                if best_ver is None or _vt(v) > _vt(best_ver):
+                    best_ver, best_url = v, full
+
+            if best_ver and best_url:
+                version, url = best_ver, best_url
+                decky.logger.info(f"latest: picked v{version} -> {url}")
+            else:
+                decky.logger.error("latest: no matching linux x86_64 installer found")
+        except Exception as e:
+            decky.logger.error(f"latest: unexpected error: {e}")
+
+        if not url or not version:
+            # Fallback to the previously pinned version if scraping fails
+            decky.logger.info("install: fallback to pinned version")
+            version = "5.17.19"
+            url = "https://mudfish.net/releases/mudfish-5.17.19-linux-x86_64.sh"
         # Resolve install base and versioned paths
         install_base = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "mudfish")
         versions_dir = os.path.join(install_base, "versions")
         os.makedirs(versions_dir, exist_ok=True)
         installer_basename = os.path.basename(url)
-        # Parse version from URL for target directory name
-        m = re.search(r"mudfish-([0-9.]+)-linux", installer_basename)
-        if not m:
-            decky.logger.info("install: parse version failed")
-            return "Invalid installer URL"
-        version = m.group(1)
         decky.logger.info(f"install: version {version}")
         target_dir = os.path.join(versions_dir, version)
         current_link = os.path.join(install_base, "current")
@@ -121,16 +185,27 @@ class Plugin:
             # Prepare temporary installer path
             tmp_dir = os.environ.get("TMPDIR", "/tmp")
             tmp_installer = os.path.join(tmp_dir, f"mudfish-installer-{os.getpid()}.sh")
-            # Download installer (Python, no external deps)
+            # Download installer (streamed, no external deps)
             decky.logger.info("install: downloading")
             try:
-                import urllib.request
-                with urllib.request.urlopen(url) as r, open(tmp_installer, "wb") as f:
-                    while True:
-                        chunk = r.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        f.write(chunk)
+                import urllib.request, ssl as _ssl
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": "Mozilla/5.0 (DeckyPlugin; +https://deckbrew.xyz)",
+                    "Accept": "*/*",
+                })
+                # Try with verification, then fallback to insecure if needed
+                def _download(context):
+                    with urllib.request.urlopen(req, timeout=120, context=context) as r, open(tmp_installer, "wb") as f:
+                        while True:
+                            chunk = r.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                try:
+                    _download(_mk_ssl_context(False))
+                except Exception as e1:
+                    decky.logger.error(f"install: verified download failed: {e1}")
+                    _download(_mk_ssl_context(True))
             except Exception as e:
                 decky.logger.info(f"install: download failed {e}")
                 return "Download failed"

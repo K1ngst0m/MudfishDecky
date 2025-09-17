@@ -29,6 +29,7 @@ function Content() {
   const [logContent, setLogContent] = useState<string>("");
   const [webUrl, setWebUrl] = useState<string>("");
   const [bindMode, setBindMode] = useState<"local" | "auto">("auto");
+  const [installBusy, setInstallBusy] = useState<boolean>(false);
 
   const refreshStatus = async () => {
     try {
@@ -109,15 +110,26 @@ function Content() {
             <Field bottomSeparator="standard" padding="compact">{status}</Field>
           </PanelSectionRow>
           <PanelSectionRow>
-            <ButtonItem bottomSeparator="thick" layout="below" onClick={async () => {
-              try {
-                await installMudfish();
-                await refreshStatus();
-              } catch (e) {
-                console.warn("Install failed", e);
-              }
-            }}>
-              Install/Update Mudfish
+            <ButtonItem
+              bottomSeparator="thick"
+              layout="below"
+              disabled={installBusy || busy}
+              onClick={async () => {
+                if (installBusy) return;
+                setInstallBusy(true);
+                try {
+                  const msg = await installMudfish();
+                  toaster.toast({ title: "Mudfish", body: msg || "Install/Update completed" });
+                  await refreshStatus();
+                } catch (e) {
+                  console.warn("Install failed", e);
+                  toaster.toast({ title: "Mudfish", body: `Install failed: ${e}` });
+                } finally {
+                  setInstallBusy(false);
+                }
+              }}
+            >
+              {installBusy ? "Installing..." : "Install/Update Mudfish"}
             </ButtonItem>
           </PanelSectionRow>
           <PanelSectionRow>
