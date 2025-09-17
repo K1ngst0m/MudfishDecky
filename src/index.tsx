@@ -1,4 +1,4 @@
-import { ButtonItem, PanelSection, PanelSectionRow, Navigation, staticClasses, ToggleField, Field } from "@decky/ui";
+import { ButtonItem, PanelSection, PanelSectionRow, staticClasses, ToggleField, Field } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaShip } from "react-icons/fa";
@@ -7,7 +7,6 @@ import { FaShip } from "react-icons/fa";
 
 const installMudfish = callable<[], string>("install_mudfish");
 const mudfishStatus = callable<[], string>("mudfish_status");
-const getLanIp = callable<[], string>("get_lan_ip");
 const mudfishEnabled = callable<[], boolean>("mudfish_enabled");
 const setMudfishEnabled = callable<[boolean], string>("set_mudfish_enabled");
 const mudfishLogList = callable<[], any>("mudfish_log_list");
@@ -19,7 +18,6 @@ const openWebUi = callable<[], string>("open_mudfish_web_ui");
 
 function Content() {
   const [status, setStatus] = useState<string>("...");
-  const [ip, setIp] = useState<string>("...");
   const [enabled, setEnabled] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [view, setView] = useState<"home" | "logs" | "logview">("home");
@@ -40,19 +38,11 @@ function Content() {
     }
   };
 
-  const refreshIp = async () => {
-    try {
-      const v = await getLanIp();
-      setIp(v);
-    } catch {
-      setIp("unknown");
-    }
-  };
+  // No-op
 
   useEffect(() => {
     (async () => {
       refreshStatus();
-      refreshIp();
       try {
         const e = await mudfishEnabled();
         setEnabled(!!e);
@@ -176,7 +166,6 @@ function Content() {
                   }
                 } finally {
                   setBusy(false);
-                  await refreshIp();
                   await refreshWebUrl();
                 }
               }}
